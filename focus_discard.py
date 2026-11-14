@@ -1,5 +1,5 @@
 """Cancel an active focus timer without adding it to study history."""
-import sqlite3
+import cloud_sqlite as sqlite3
 from database import DB_NAME
 
 

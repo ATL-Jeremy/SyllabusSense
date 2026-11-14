@@ -1,22 +1,12 @@
-
-# API keys and private settings
 .streamlit/secrets.toml
 .env
 .env.*
-
-# Python virtual environment
 .venv/
-venv/
-
-# Python temporary files
 __pycache__/
 *.pyc
-
-# Local student database
 *.db
-*.db-journal
-*.db-wal
-*.db-shm
-
-# Uploaded documents
+*.db-*
+beta_student_data/
 uploads/
+cloud_student_data/
+beta_student_data/

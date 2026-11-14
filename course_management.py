@@ -1,5 +1,5 @@
 """Course and syllabus provenance operations. Never infer provenance for legacy data."""
-import sqlite3
+import cloud_sqlite as sqlite3
 from database import DB_NAME
 
 

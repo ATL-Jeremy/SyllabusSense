@@ -1,3 +1,16 @@
+# Authentication runs before any student data is read or initialized.
+from beta_auth import require_user
+_beta_user_id = require_user()
+from database import select_student_database
+select_student_database(_beta_user_id)
+from cloud_store import initialize as _cloud_initialize
+try:
+    _cloud_initialize()
+except Exception as _cloud_exc:
+    import streamlit as st
+    st.error("Unable to load private cloud workspace. No data has been changed. " + str(_cloud_exc))
+    st.stop()
+
 from pypdf import PdfReader
 import streamlit as st 
 from datetime import date, timedelta, datetime, timezone
@@ -45,11 +58,6 @@ create_schedule_tables()
 create_focus_table()
 create_management_tables()
 
-st.set_page_config(
-    page_title="SyllabusSense",
-    page_icon="🎓",
-    layout="wide",
-)
 
 # ---------- DESIGN ----------
 st.markdown("""
@@ -376,7 +384,7 @@ with st.sidebar.expander("Developer tools", expanded=False):
     st.checkbox("Show Voice Input Test", key="show_voice_input_test", help="Test browser microphone without a syllabus or Gemini API requests.")
 st.sidebar.divider()
 st.sidebar.markdown("<div class='nav-footer'>✦ &nbsp; One study session at a time.</div>", unsafe_allow_html=True)
-st.sidebar.caption("Version 7.13.3 · Local, private study data.")
+st.sidebar.caption("Original UI · Beta preview · private local student data.")
 
 def enter_from_welcome(destination):
     mark_onboarded()

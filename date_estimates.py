@@ -1,6 +1,6 @@
 """Optional Gemini-assisted *tentative* date suggestions; all saves require user action."""
 import json
-import sqlite3
+import cloud_sqlite as sqlite3
 from datetime import date
 from gemini_reliability import generate_json
 from ai_analysis import MAX_CHARACTERS

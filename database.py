@@ -1,8 +1,55 @@
 """SyllabusSense SQLite persistence. Existing records are preserved on migration."""
-import sqlite3
+import cloud_sqlite as sqlite3
 from pathlib import Path
 
-DB_NAME = Path(__file__).resolve().parent / "syllabussense.db"
+# A context-local path ensures concurrent signed-in students cannot share a database.
+# Local-only preview: do not deploy this storage design to ephemeral cloud hosting.
+import contextvars
+import os
+import uuid
+
+_ACTIVE_DATABASE = contextvars.ContextVar("syllabussense_beta_db", default=None)
+
+def _verified_student_id():
+    """Session-specific identity survives Streamlit widget callbacks.
+
+    ContextVar values set in the main script can be absent in callback execution
+    contexts, so use the previously verified Streamlit session identity.
+    """
+    try:
+        import streamlit as st
+        value = st.session_state.get("beta_verified_user_id")
+        return str(uuid.UUID(str(value))) if value else None
+    except (ValueError, TypeError, AttributeError, RuntimeError):
+        return None
+
+
+class _DatabasePath:
+    def __fspath__(self):
+        verified_id = _verified_student_id()
+        if not verified_id:
+            raise RuntimeError("Student authentication required before database access")
+        # Derive the path from the authenticated Streamlit session, even when
+        # callbacks run in a fresh context with no ContextVar value.
+        root = Path(__file__).resolve().parent / "cloud_student_data"
+        root.mkdir(exist_ok=True)
+        return str(root / (verified_id + ".db"))
+
+    def __str__(self):
+        return self.__fspath__()
+
+
+DB_NAME = _DatabasePath()
+
+
+def select_student_database(user_id):
+    safe_id = str(uuid.UUID(str(user_id)))
+    # Called after Supabase confirms the access token. This session state also
+    # exists when Streamlit executes an on_click callback before the next rerun.
+    import streamlit as st
+    st.session_state["beta_verified_user_id"] = safe_id
+    _ACTIVE_DATABASE.set(safe_id)
+
 
 
 def create_database():
