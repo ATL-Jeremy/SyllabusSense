@@ -1,7 +1,28 @@
-"""Local beta sign-in gate. This is NOT production-grade hosted persistence."""
+"""SyllabusSense beta authentication (one Supabase client per Streamlit session).
+
+The data layer uses st.session_state['beta_client'] for user-scoped PostgREST
+requests. Always establish the authenticated session on *that same client*.
+"""
 import uuid
+
 import streamlit as st
 from supabase import create_client
+
+
+def _clear_login():
+    """Forget credentials and cloud workspace routing after sign-out/invalid session."""
+    for key in ('beta_token', 'beta_refresh_token', 'beta_user_id',
+                'beta_verified_user_id', 'beta_client'):
+        st.session_state.pop(key, None)
+    from cloud_store import clear_session
+    clear_session()
+
+
+def _remember_session(session):
+    if not session or not session.access_token or not session.refresh_token:
+        raise RuntimeError('Supabase did not return a complete session')
+    st.session_state['beta_token'] = session.access_token
+    st.session_state['beta_refresh_token'] = session.refresh_token
 
 
 def require_user():
@@ -10,38 +31,63 @@ def require_user():
         url = st.secrets['SUPABASE_URL']
         key = st.secrets['SUPABASE_PUBLISHABLE_KEY']
     except (KeyError, FileNotFoundError):
-        st.error('Missing Supabase URL or publishable key in beta .streamlit/secrets.toml')
+        st.error('Missing Supabase URL or publishable key in Streamlit secrets.')
         st.stop()
-    # Each Streamlit session owns its own authenticated Supabase client.
+
     if 'beta_client' not in st.session_state:
-        st.session_state.beta_client = create_client(url, key)
-    client = st.session_state.beta_client
+        st.session_state['beta_client'] = create_client(url, key)
+    client = st.session_state['beta_client']
+
     token = st.session_state.get('beta_token')
+    refresh_token = st.session_state.get('beta_refresh_token')
     if token:
         try:
-            user = client.auth.get_user(token).user
-            if user and user.id:
-                user_id = str(uuid.UUID(str(user.id)))
-                st.sidebar.caption('Signed in: ' + (user.email or 'student'))
-                if st.sidebar.button('Sign out', key='beta_signout'):
-                    try: client.auth.sign_out()
-                    except Exception: pass
-                    st.session_state.pop('beta_token', None)
-                    st.session_state.pop('beta_user_id', None)
-                    st.session_state.pop('beta_verified_user_id', None)
-                    from cloud_store import clear_session
-                    clear_session()
-                    st.rerun()
-                return user_id
+            # Restore the session on the *same client used by cloud_store*.
+            # set_session refreshes expired tokens, and get_session can also
+            # automatically refresh the client session before a database read.
+            current = client.auth.get_session()
+            if not current:
+                if not refresh_token:
+                    # Sessions created by older beta_auth.py versions have no
+                    # saved refresh token and must be signed in again safely.
+                    raise RuntimeError('Please sign in again to renew your session.')
+                restored = client.auth.set_session(token, refresh_token)
+                current = restored.session
+            if not current:
+                raise RuntimeError('Supabase session is missing')
+            _remember_session(current)
+
+            # Verify identity server-side; don't trust an unverified user ID
+            # from the Streamlit session or unverified JWT claims.
+            response = client.auth.get_user(current.access_token)
+            user = response.user
+            if not user or not user.id:
+                raise RuntimeError('Supabase user verification failed')
+            user_id = str(uuid.UUID(str(user.id)))
+            previous_id = st.session_state.get('beta_verified_user_id')
+            if previous_id and str(previous_id) != user_id:
+                raise RuntimeError('Session identity changed unexpectedly')
+
+            st.sidebar.caption('Signed in: ' + (user.email or 'student'))
+            if st.sidebar.button('Sign out', key='beta_signout'):
+                try:
+                    client.auth.sign_out()
+                finally:
+                    _clear_login()
+                st.rerun()
+            return user_id
         except Exception:
-            st.session_state.pop('beta_token', None)
-            st.session_state.pop('beta_user_id', None)
-            from cloud_store import clear_session
-            clear_session()
+            # Fail closed. A broken or expired session must never reach the
+            # database with an anonymous or another student's credentials.
+            _clear_login()
+            st.warning('Your sign-in session ended. Please sign in again.')
+            # A new clean client is used for the form below.
+            client = create_client(url, key)
+            st.session_state['beta_client'] = client
 
     st.session_state.pop('beta_verified_user_id', None)
-    st.markdown('## 🎓 SyllabusSense · Private Beta Preview')
-    st.caption('Original interface with Supabase login. Local test only — not for shared cloud deployment.')
+    st.markdown('## 🎓 SyllabusSense · Private Beta')
+    st.caption('Sign in to access your private student workspace.')
     sign_in, register = st.tabs(['Sign in', 'Create account'])
     with sign_in:
         with st.form('sign_in_form'):
@@ -51,8 +97,7 @@ def require_user():
         if submit:
             try:
                 result = client.auth.sign_in_with_password({'email': email, 'password': password})
-                if not result.session: raise ValueError('No login session returned')
-                st.session_state.beta_token = result.session.access_token
+                _remember_session(result.session)
                 st.rerun()
             except Exception:
                 st.error('Unable to sign in. Check your credentials and verify your email.')
