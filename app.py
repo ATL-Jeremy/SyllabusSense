@@ -269,6 +269,28 @@ hr{border-color:#DFE7F2 !important;}
 [data-testid="stSidebar"] .nav-footer {background:#294872;border-radius:12px;padding:14px;
  color:#D6E8FF;font-size:13px;font-weight:600;}
 
+
+/* SyllabusSense Beta: alert contrast accessibility fix 2026-11-14 */
+/* Streamlit alerts inherit dark theme backgrounds; the original site's global
+   heading/paragraph rules turn their copy navy and make it unreadable. */
+.stApp [data-testid="stAlert"],
+.stApp [data-testid="stAlert"] > div,
+.stApp [data-testid="stAlert"] [data-baseweb="notification"] {
+  color:#F7FAFF !important;
+  -webkit-text-fill-color:#F7FAFF !important;
+}
+.stApp [data-testid="stAlert"] [data-testid="stMarkdownContainer"] *,
+.stApp [data-testid="stAlert"] p,
+.stApp [data-testid="stAlert"] span,
+.stApp [data-testid="stAlert"] li,
+.stApp [data-testid="stAlert"] strong,
+.stApp [data-testid="stAlert"] a {
+  color:#F7FAFF !important;
+  -webkit-text-fill-color:#F7FAFF !important;
+  opacity:1 !important;
+}
+.stApp [data-testid="stAlert"] svg { color:#DCEAFF !important; }
+
 </style>
 """, unsafe_allow_html=True)
 
