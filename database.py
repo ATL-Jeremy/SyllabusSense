@@ -2,8 +2,8 @@
 import cloud_sqlite as sqlite3
 from pathlib import Path
 
-# A context-local path ensures concurrent signed-in students cannot share a database.
-# Local-only preview: do not deploy this storage design to ephemeral cloud hosting.
+# SQLite is a short-lived working copy; Supabase holds the durable snapshot.
+# A unique per-browser-session path prevents same-account local file collisions.
 import contextvars
 import os
 import uuid
@@ -29,11 +29,10 @@ class _DatabasePath:
         verified_id = _verified_student_id()
         if not verified_id:
             raise RuntimeError("Student authentication required before database access")
-        # Derive the path from the authenticated Streamlit session, even when
-        # callbacks run in a fresh context with no ContextVar value.
-        root = Path(__file__).resolve().parent / "cloud_student_data"
-        root.mkdir(exist_ok=True)
-        return str(root / (verified_id + ".db"))
+        # A unique local workspace per browser session prevents same-account tabs
+        # from sharing a writable SQLite file. Supabase remains the source of truth.
+        from cloud_store import workspace_path
+        return str(workspace_path())
 
     def __str__(self):
         return self.__fspath__()

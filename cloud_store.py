@@ -4,7 +4,6 @@ Preview bridge: preserves original app logic. Use user-owned PostgREST rows, not
 """
 import base64
 from contextlib import closing
-import os
 from pathlib import Path
 import sqlite3
 import threading
@@ -23,9 +22,31 @@ def _state():
 
 
 def _path(uid):
-    path = Path(__file__).resolve().parent / 'cloud_student_data' / (uid + '.db')
+    """Private local copy for this browser session, not merely this user.
+
+    Streamlit sessions for the same account may run concurrently in one server
+    process. Never point two sessions at a single writable SQLite file.
+    """
+    import streamlit as st
+    verified_uid, _ = _state()
+    if uid != verified_uid:
+        raise RuntimeError('Workspace owner does not match the signed-in account')
+    session_uid = st.session_state.get('cloud_local_session_uid')
+    session_owner = st.session_state.get('cloud_local_session_owner')
+    if session_uid is None or session_owner != uid:
+        session_uid = uuid.uuid4().hex
+        st.session_state['cloud_local_session_uid'] = session_uid
+        st.session_state['cloud_local_session_owner'] = uid
+    # Both values are UUID-derived, not user-controlled filesystem paths.
+    path = Path(__file__).resolve().parent / 'cloud_student_data' / f'{uid}-{session_uid}.db'
     path.parent.mkdir(exist_ok=True)
     return path
+
+
+def workspace_path():
+    """Database path for the signed-in session, including widget callbacks."""
+    uid, _ = _state()
+    return _path(uid)
 
 
 def _download(client, uid):
@@ -37,7 +58,9 @@ def initialize():
     """Fetch fresh data once per login session; fail closed when cloud unavailable."""
     import streamlit as st
     uid, client = _state()
-    if st.session_state.get('cloud_workspace_initialized') == uid:
+    if (st.session_state.get('cloud_workspace_initialized') == uid
+            and st.session_state.get('cloud_workspace_local_session_uid') == st.session_state.get('cloud_local_session_uid')
+            and workspace_path().exists()):
         return
     row = _download(client, uid)
     path = _path(uid)
@@ -51,13 +74,15 @@ def initialize():
             path.write_bytes(data)
         st.session_state['cloud_workspace_revision'] = int(row['revision']) if row else None
         st.session_state['cloud_workspace_initialized'] = uid
+        st.session_state['cloud_workspace_local_session_uid'] = st.session_state['cloud_local_session_uid']
 
 
 def save():
     """Upload committed SQLite state with optimistic concurrency protection."""
     import streamlit as st
     uid, client = _state()
-    if st.session_state.get('cloud_workspace_initialized') != uid:
+    if (st.session_state.get('cloud_workspace_initialized') != uid
+        or st.session_state.get('cloud_workspace_local_session_uid') != st.session_state.get('cloud_local_session_uid')):
         raise RuntimeError('Cloud session not initialized; changes not synchronized')
     path = _path(uid)
     with _LOCK:
@@ -94,5 +119,6 @@ def save():
 
 def clear_session():
     import streamlit as st
-    for key in ('cloud_workspace_initialized','cloud_workspace_revision'):
+    for key in ('cloud_workspace_initialized','cloud_workspace_revision','cloud_workspace_local_session_uid',
+                'cloud_local_session_uid','cloud_local_session_owner'):
         st.session_state.pop(key,None)
