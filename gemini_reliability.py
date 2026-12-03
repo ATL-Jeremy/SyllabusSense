@@ -3,6 +3,7 @@
 Runs only when the user explicitly requests AI. Never logs keys or student content.
 A process-local quota cooldown avoids repeatedly spending calls on exhausted models.
 """
+import logging
 import re
 import time
 from google import genai
@@ -12,6 +13,7 @@ PRIMARY_MODEL = 'gemini-3.8-flash'
 FALLBACK_MODEL = 'gemini-3.6-flash'
 _MODELS = (PRIMARY_MODEL, FALLBACK_MODEL)
 _BLOCKED_UNTIL = {}
+_LOGGER = logging.getLogger(__name__)
 
 
 class GeminiQuotaError(RuntimeError):
@@ -23,7 +25,7 @@ def _status(exc):
     try:
         return int(raw)
     except (ValueError, TypeError):
-        match = re.search(r'\b(429|500|502|503|504)\b', str(exc))
+        match = re.search(r'\b(400|401|403|404|408|429|500|502|503|504)\b', str(exc))
         return int(match.group(1)) if match else None
 
 
@@ -81,7 +83,24 @@ def _request(contents, api_key, config=None):
                         raise ValueError('Gemini returned an empty response; please try again.')
                     return response.text
                 except Exception as exc:
-                    if _status(exc) == 429:
+                    # Log metadata only. Never log exception text, traceback, prompts,
+                    # API credentials, or Gemini responses: provider errors may contain
+                    # request details that must stay private.
+                    status = _status(exc)
+                    category = (
+                        'rate_limit' if status == 429 else
+                        'server_error' if status in (500, 502, 503, 504) else
+                        'authentication_or_permission' if status in (401, 403) else
+                        'invalid_model_or_request' if status in (400, 404) else
+                        'other'
+                    )
+                    _LOGGER.warning(
+                        'Gemini request failed: model=%s attempt=%d status=%s '
+                        'category=%s exception_type=%s',
+                        model, attempt + 1, status if status is not None else 'unknown',
+                        category, type(exc).__name__,
+                    )
+                    if status == 429:
                         _cooldown(model, exc)
                         quota_failures += 1
                         break  # Do NOT retry a quota-exhausted model.
