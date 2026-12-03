@@ -22,7 +22,8 @@ from database import (
     create_focus_table, get_active_focus, get_focus_history,
     start_focus, set_focus_running, finish_focus,
 )
-from study_schedule import generate_week
+from study_schedule import generate_week, generate_plan, MAX_PLAN_DAYS
+from priority_scoring import calculate_priority
 from study_calendar import render_calendar
 from focus_discard import discard_active_focus, delete_saved_focus
 from date_estimates import suggest_missing_dates, record_date_labels, get_date_labels
@@ -460,7 +461,7 @@ if page == "Dashboard":
         for task in tasks
     )
 
-    col1, col2, col3 = st.columns(3)
+    col1, col2, col3, col4 = st.columns(4)
 
     def metric_card(label, value, background, border, text_color):
         st.markdown(
@@ -519,6 +520,17 @@ if page == "Dashboard":
             "#FFD59A",
             "#7C2D12"
         )
+
+    with col4:
+        metric_card(
+            "Focus sessions saved",
+            len(get_focus_history(limit=5000)),
+            "#F2F0FF",
+            "#D6CEFF",
+            "#37306B"
+        )
+    st.caption("Focus sessions are study-time records, separate from completed assignments. "
+               "Deleting a Focus Mode record updates this count.")
 
     st.divider()
 
@@ -741,13 +753,7 @@ if page == "Study Planner":
 
 
     def study_priority(task):
-        days = (task["due"] - date.today()).days
-        urgency = 40 if days < 0 else 38 if days == 0 else 35 if days <= 2 else 28 if days <= 7 else 18 if days <= 14 else 8
-        weight_score = min(float(task["weight"]), 40) / 40 * 25 if task["weight"] is not None else 12.5
-        confidence_score = (5 - task["confidence"]) / 4 * 20 if task["confidence"] is not None else 10
-        hours_score = min(float(task["hours"]), 10) / 10 * 10 if task["hours"] is not None else 5
-        priority_score = {"High": 5, "Medium": 3, "Low": 1}.get(task["priority"], 3)
-        return round(urgency + weight_score + confidence_score + hours_score + priority_score, 1)
+        return calculate_priority(task)
 
 
     if not active:
@@ -811,7 +817,7 @@ if page == "Study Planner":
         if len(ranked) > 5:
             st.caption(f"Showing your 5 highest-priority tasks out of {len(ranked)} unfinished tasks.")
         with st.expander("How priorities are calculated"):
-            st.write("The score is a planning estimate (not a predicted grade): deadline urgency up to 40 points; grading weight up to 25; low confidence up to 20; estimated hours up to 10; and the manually selected priority up to 5. Unknown weight, confidence, or hours receive neutral midpoint points—not zero. Overdue work ranks urgently but should be checked against the instructor's late policy. Ties are broken by earliest deadline.")
+            st.write("The score is a planning estimate (not a predicted grade): deadline urgency up to 40 points; grading weight up to 25; low confidence up to 20; estimated hours up to 10; and the manually selected priority up to 5. Unknown weight, confidence, or hours receive neutral midpoint points—not zero. Overdue work ranks urgently but should be checked against the instructor's late policy. Deadline urgency decreases smoothly with days remaining, even for distant deadlines. Ties are broken by earliest deadline.")
             st.caption("Scores update when you change estimates, mark tasks complete, or dates pass. This is an initial heuristic to test with students, not a proven optimization model.")
 
     with st.expander("+ Add an assignment manually"):
@@ -839,10 +845,16 @@ if page == "Study Planner":
     # ---------- VERSION 6: WEEKLY PLAN + TODAY'S FOCUS ----------
 
     st.divider()
-    st.subheader("Your weekly study plan")
-    st.caption("Choose your available study hours, then generate a realistic seven-day plan. Study sessions are stored locally in SQLite.")
+    st.subheader("Your study schedule")
+    st.caption("Set your weekly study availability, then generate sessions across upcoming weeks before assignment deadlines.")
     week_start = date.today()  # Rolling seven-day planning window starting today
     week_end = week_start + timedelta(days=6)
+    # Schedule up to the latest relevant deadline (maximum 180 days).
+    # A due date itself is never a day of scheduled work.
+    upcoming_due = [t['due'] for t in tasks if not t['completed'] and t['due'] and t['due'] > week_start]
+    last_due = max(upcoming_due, default=week_end + timedelta(days=1))
+    plan_end = min(max(week_end, last_due - timedelta(days=1)),
+                   week_start + timedelta(days=MAX_PLAN_DAYS - 1))
     weekday_names = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
     saved_availability = get_availability()
 
@@ -876,24 +888,32 @@ if page == "Study Planner":
         st.info("Save your study availability above to get started.")
     else:
         capacity_by_day = [availability.get((week_start + timedelta(days=i)).weekday(), 0.0) for i in range(7)]
+        capacity_by_weekday = [availability.get(i, 0.0) for i in range(7)]
         current_sessions = get_sessions(week_start, week_end)
-        finished = [session for session in current_sessions if session['completed']]
-        planned, shortages, assumed_ids = generate_week(tasks, capacity_by_day, week_start, study_priority,
-                                                            session_length=session_duration, previously_completed=finished)
+        all_sessions = get_sessions(week_start, plan_end)
+        finished = [session for session in all_sessions if session['completed']]
+        planned, shortages, assumed_ids = generate_plan(
+            tasks, capacity_by_weekday, week_start, plan_end, study_priority,
+            session_length=session_duration, previously_completed=finished)
         total_available = sum(capacity_by_day)
         summary_left, summary_mid, summary_right = st.columns(3)
         summary_left.metric("Available this week", f"{total_available:g}h")
-        summary_mid.metric("Sessions completed", len(finished))
-        summary_right.metric("Estimated hours not scheduled", f"{sum(shortages.values()):g}h")
+        summary_mid.metric("Study blocks completed", len(finished))
+        summary_right.metric("Hours still unallocated", f"{sum(shortages.values()):g}h")
+        st.caption(f"Study plan spans {week_start:%b %d, %Y} – {plan_end:%b %d, %Y}. "
+                   "Availability repeats each week; sessions are scheduled before deadlines.")
+        if any(t['due'] and t['due'] > plan_end + timedelta(days=1) for t in tasks if not t['completed']):
+            st.info("Some assignments have deadlines beyond the 180-day planning horizon. "
+                    "They are not counted as unallocated; refresh the plan as their deadlines approach.")
         if assumed_ids:
             st.info(f"For {len(assumed_ids)} assignment(s) without estimates, the planner assumes 3 hours each. Set real estimates in Smart Study Planner for better results.")
         if shortages:
-            st.warning(f"{sum(shortages.values()):g} study hours are not scheduled across {len(shortages)} assignments. Review your availability or assignment estimates.")
-            with st.expander(f"View {len(shortages)} unscheduled assignments"):
+            st.warning(f"{sum(shortages.values()):g} study hours could not fit before deadlines across {len(shortages)} assignments. Review your availability and estimates.")
+            with st.expander(f"View {len(shortages)} assignments with unallocated hours"):
                 task_lookup = {t['id']: t for t in tasks}
                 for tid, hours in shortages.items():
-                    st.caption(f"{task_lookup[tid]['name']}: {hours:g}h not scheduled")
-                st.caption("These can include hours intended for future weeks, not just work due this week. The planner doesn't schedule work on or after its due date.")
+                    st.caption(f"{task_lookup[tid]['name']}: {hours:g}h unallocated")
+                st.caption("Only hours that cannot fit within the multi-week planning horizon before deadlines appear here.")
         # Version 7.3: explicit opt-in preview, using the same existing scheduler.
         # Do not adjust calendar merely because a Focus Mode timer was cut short.
         real_result = evaluate_real_adaptation(get_focus_history(limit=5000))
@@ -912,11 +932,11 @@ if page == "Study Planner":
                 "You can try 30-minute calendar blocks (a close match to the 25-minute focus experiment)."
             )
             if st.checkbox("Preview a 30-minute weekly plan", key="preview_adaptive_plan"):
-                alternative, alternative_shortages, _ = generate_week(
-                    tasks, capacity_by_day, week_start, study_priority,
+                alternative, alternative_shortages, _ = generate_plan(
+                    tasks, capacity_by_weekday, week_start, plan_end, study_priority,
                     session_length=candidate_block, previously_completed=finished,
                 )
-                current_unfinished = [s for s in current_sessions if not s['completed']]
+                current_unfinished = [s for s in all_sessions if not s['completed']]
                 st.write(f"**Currently scheduled:** {len(current_unfinished)} unfinished blocks")
                 st.write(f"**Proposed:** {len(alternative)} unfinished blocks at up to 30 minutes each")
                 preview_rows = []
@@ -933,16 +953,16 @@ if page == "Study Planner":
                     st.warning("No unfinished work can be scheduled in the available time before deadlines.")
                 if alternative_shortages:
                     st.warning(f"{sum(alternative_shortages.values()):g} study hours remain unscheduled. The plan does not exceed availability or schedule on/after deadlines.")
-                st.warning("Applying this will REPLACE your unfinished sessions in this seven-day window, including any manual moves. Completed sessions stay unchanged.")
+                st.warning("Applying this will REPLACE unfinished sessions throughout the displayed planning horizon, including manual moves. Completed sessions stay unchanged.")
                 confirm_replace = st.checkbox("I understand unfinished sessions will be replaced", key="confirm_adaptive_replace")
                 if st.button("Apply 30-minute plan", type="primary", disabled=not confirm_replace or not preview_rows, key="apply_adaptive_plan"):
-                    replace_unfinished_sessions(week_start, week_end, alternative)
+                    replace_unfinished_sessions(week_start, plan_end, alternative)
                     st.session_state['set_adaptive_block_on_rerun'] = True
                     st.success("Your new 30-minute plan has been saved.")
                     st.rerun()
 
-        if st.button("Generate / refresh weekly plan", type="primary"):
-            replace_unfinished_sessions(week_start, week_end, planned)
+        if st.button("Generate / refresh multi-week plan", type="primary"):
+            replace_unfinished_sessions(week_start, plan_end, planned)
             st.rerun()
 
         current_sessions = get_sessions(week_start, week_end)
@@ -1072,7 +1092,7 @@ if page == "Focus Mode":
                         st.session_state['delete_saved_confirm_id'] = item['id']
                         st.rerun()
                 if st.session_state.get('delete_saved_confirm_id') == item['id']:
-                    st.warning("Permanently delete this saved focus record? Study Coach statistics will be recalculated.")
+                    st.warning("Permanently delete this saved focus record? Study Coach statistics and any focus-linked calendar completion will be recalculated.")
                     confirm, cancel = st.columns(2)
                     with confirm:
                         if st.button("Yes, delete record", key=f"delete_saved_yes_{item['id']}", type="primary"):
@@ -1086,7 +1106,7 @@ if page == "Focus Mode":
                         if st.button("Cancel", key=f"delete_saved_no_{item['id']}"):
                             st.session_state.pop('delete_saved_confirm_id', None)
                             st.rerun()
-            st.caption("Deleting a saved record cannot be undone. It does not change assignments or your calendar.")
+            st.caption("Deletion cannot be undone. Focus-linked calendar blocks return to To Do when no other completion record remains; manually completed blocks remain done.")
 
     st.divider()
     st.subheader("Your Study Coach")

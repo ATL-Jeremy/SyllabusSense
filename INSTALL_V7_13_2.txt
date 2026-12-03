@@ -1,0 +1,39 @@
+SyllabusSense 7.13.2 — local test release
+
+BACK UP the project folder, especially syllabussense.db, before installing.
+Stop Streamlit with Ctrl+C.
+Extract and copy the following Python files into your existing SyllabusSense directory:
+app.py, database.py, course_management.py, date_estimates.py, ai_analysis.py,
+gemini_reliability.py, study_schedule.py, focus_discard.py, study_calendar.py
+Overwrite existing .py files only; study_calendar.py is new.
+DO NOT replace or delete syllabussense.db, .streamlit/secrets.toml, or .venv.
+
+Start:
+cd "C:\Users\jerem\OneDrive\Desktop\SYLLABUS SENSE FROM SCRATCH\SyllabusSense"
+.\.venv\Scripts\python.exe -m streamlit run app.py
+
+What changed:
+- My Courses uses independent courses records; empty courses and syllabus records remain.
+- Imported PDF records can be registered with zero newly saved assignments.
+- AI date suggestions now use optional student context, distinguish approximate planning
+  targets from official due dates, and show underlying error messages when possible.
+  Live AI remains dependent on Gemini availability and needs testing.
+- Study Planner has a Day / Week / Month calendar with navigation, saved-session details,
+  and Focus Mode launch. Data stores daily study blocks, not clock start times; no clock
+  times have been invented.
+- PDF filename / developer tooltip contrast CSS updated (browser verification needed).
+
+TEST IN THIS ORDER:
+1. Run app and check My Courses and old records are present.
+2. Import a sample syllabus and save one assignment.
+3. Delete the assignment. Its syllabus and empty course should remain visible.
+4. Test calendar Week, Month, Day; launch a real saved study session from Day.
+5. Try AI missing dates WITH meaningful instructor notes; no date may be suggested
+   without a defensible clue. Check for clear error output if Gemini fails.
+6. Verify uploader filename and Developer Tools tooltip contrast.
+
+Offline tests: Python syntax, independent course/syllabus retention, empty-import record,
+rename/delete, student_context prompt injection: PASS. Live Streamlit UI and Gemini: NOT verified.
+
+Known: this release does NOT introduce specific clock times, recurring events, or hosted accounts.
+Keep GitHub changes private/uncommitted until local tests pass.

@@ -80,6 +80,16 @@ def create_schedule_tables():
             hours REAL NOT NULL,
             completed INTEGER NOT NULL DEFAULT 0,
             FOREIGN KEY (assignment_id) REFERENCES assignments(id))""")
+        columns = {r[1] for r in con.execute('PRAGMA table_info(study_sessions)')}
+        if 'completion_source' not in columns:
+            con.execute('ALTER TABLE study_sessions ADD COLUMN completion_source TEXT')
+            # Existing focus-linked completions can be identified, but legacy
+            # manual completions have no provenance and are left untouched.
+            if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='focus_sessions'").fetchone():
+                con.execute("""UPDATE study_sessions SET completion_source='focus'
+                    WHERE completed=1 AND completion_source IS NULL AND id IN
+                    (SELECT study_session_id FROM focus_sessions
+                     WHERE finished_at IS NOT NULL AND study_session_id IS NOT NULL)""")
 
 
 def get_availability():
@@ -116,7 +126,8 @@ def replace_unfinished_sessions(start, end, sessions):
 
 def set_session_completed(session_id, completed):
     with sqlite3.connect(DB_NAME) as con:
-        con.execute('UPDATE study_sessions SET completed=? WHERE id=?', (int(completed), int(session_id)))
+        con.execute("UPDATE study_sessions SET completed=?, completion_source=? WHERE id=?",
+                    (int(completed), 'manual' if completed else None, int(session_id)))
 
 
 def move_session(session_id, new_day):
@@ -198,7 +209,10 @@ def finish_focus(session_id, now):
                     (elapsed, now, session_id))
         linked = con.execute("SELECT study_session_id FROM focus_sessions WHERE id=?", (session_id,)).fetchone()
         if linked and linked[0] is not None:
-            con.execute("UPDATE study_sessions SET completed=1 WHERE id=?", (linked[0],))
+            con.execute("""UPDATE study_sessions
+                SET completed=1, completion_source=CASE
+                    WHEN completed=1 AND completion_source IS NOT NULL THEN completion_source
+                    ELSE 'focus' END WHERE id=?""", (linked[0],))
 
 
 # Version 7.0: focus sessions are kept separate from planned calendar sessions.
@@ -218,6 +232,12 @@ def create_focus_table():
         columns = {row[1] for row in con.execute("PRAGMA table_info(focus_sessions)")}
         if "study_session_id" not in columns:
             con.execute("ALTER TABLE focus_sessions ADD COLUMN study_session_id INTEGER")
+        session_columns = {r[1] for r in con.execute('PRAGMA table_info(study_sessions)')}
+        if 'completion_source' in session_columns:
+            con.execute("""UPDATE study_sessions SET completion_source='focus'
+                WHERE completed=1 AND completion_source IS NULL AND id IN
+                (SELECT study_session_id FROM focus_sessions
+                 WHERE finished_at IS NOT NULL AND study_session_id IS NOT NULL)""")
 
 
 def get_active_focus():
@@ -277,7 +297,10 @@ def finish_focus(session_id, now):
                     (elapsed, now, session_id))
         linked = con.execute("SELECT study_session_id FROM focus_sessions WHERE id=?", (session_id,)).fetchone()
         if linked and linked[0] is not None:
-            con.execute("UPDATE study_sessions SET completed=1 WHERE id=?", (linked[0],))
+            con.execute("""UPDATE study_sessions
+                SET completed=1, completion_source=CASE
+                    WHEN completed=1 AND completion_source IS NOT NULL THEN completion_source
+                    ELSE 'focus' END WHERE id=?""", (linked[0],))
 
 
 def update_assignment_date(assignment_id, due_date, label):
